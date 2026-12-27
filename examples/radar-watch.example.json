@@ -1,0 +1,18 @@
+{
+  "单机": {
+    "local_label": "本机",
+    "remote_ssh": ""
+  },
+  "双机": {
+    "local_label": "本机",
+    "local_server_id": "",
+    "remote_ssh": "remote-host",
+    "remote_label": "远端",
+    "remote_server_id": "",
+    "brain_sync_script": "~/.local/bin/wanda-brain-sync.py",
+    "opencode_bin": "",
+    "classify_dir": "",
+    "model": "",
+    "schedule_agents": []
+  }
+}
