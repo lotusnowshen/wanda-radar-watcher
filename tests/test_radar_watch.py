@@ -373,12 +373,12 @@ class TestRadar(unittest.TestCase):
             (directory / "included.json").unlink()
             self.assertEqual(w.discover_schedules(), {"manual"})
 
-    def test_receipt_requires_last_assistant_line_and_verified_handoff(self):
+    def test_receipt_requires_assistant_message_and_verified_handoff(self):
         def receipt(text, kind="assistant_message"):
             return w.schedule_result(scheduled_id, False, {"text": text, "type": kind})
 
         self.assertIsNone(receipt("雷达结果=完成", "user_message"))
-        self.assertIsNone(receipt("雷达结果=完成\n补充说明"))
+        self.assertEqual(receipt("雷达结果=完成\n补充说明")[0], "done")
         self.assertEqual(receipt("**雷达结果=完成**。\n")[0], "done")
         self.assertEqual(receipt("雷达结果=异常")[0], "block")
         for remote, title, status, expected in [
@@ -698,6 +698,53 @@ class TestHandoff(unittest.TestCase):
         if title is not None:
             visible[aid] = (targets[0], True, title)
         return {True: ([self.source, *targets], [])}, visible
+
+    def test_quoted_handoff_before_alert_confirmation(self):
+        w.hosts, w.active = self.snapshot([self.target], "⚠ 告警")
+        summary = (
+            f"- **报告**：已发送，正文回读一致，末行“雷达结果=已转交 {wid}”；state 与 memory 已更新。\n"
+            "- **已创建异常告警会话**。"
+        )
+        log = dict(self.log, items=[dict(self.receipt, text=summary)])
+        stale = w.card("block", "巡检", "重复待办", when)
+        w.state[scheduled_id] = dict(w.fresh(self.source, True), version="", cards=[stale])
+        with patch.object(w, "read", return_value=log), patch.object(w, "ask") as ask:
+            w.refresh(scheduled_id, *w.active[scheduled_id])
+            ask.assert_not_called()
+        rec = w.state[scheduled_id]
+        self.assertEqual(rec["handoff"], wid)
+        self.assertEqual([(c["kind"], c["msg"]) for c in rec["cards"]], [("done", w.ALERT_HANDOFF)])
+
+    def test_receipt_tail_priority_and_nonempty_limit(self):
+        for text, expected in [
+            ("> - **雷达结果=完成**。\n" + "\n  \n说明\n" * 5, "done"),
+            ("雷达结果=异常\n雷达结果=完成\n补充", "done"),
+            ("- **雷达结果=异常**！\n上次为“雷达结果=完成”。", "block"),
+            ("上次为“雷达结果=异常”。\n本轮为“雷达结果=完成”。", "done"),
+            ("本轮“雷达结果=异常”，复核“雷达结果=异常”。", "block"),
+            ("回执“雷达结果=完成”。\n示例：雷达结果=完成 或 雷达结果=异常", "done"),
+            ("本轮“雷达结果=异常”。\n雷达结果=已转交 wks_xxx", "block"),
+        ]:
+            with self.subTest(text=text):
+                result = w.schedule_result(scheduled_id, True, dict(self.receipt, text=text))
+                self.assertEqual((result[0], result[2]), (expected, ""))
+
+    def test_ignore_ambiguous_placeholder_and_invalid_receipts(self):
+        for text in [
+            "示例：雷达结果=完成、雷达结果=异常、雷达结果=已转交 wks_xxx",
+            "雷达结果=已转交 wks_one 或 雷达结果=已转交 wks_two",
+            "雷达结果=已转交 wks_xxx",
+            "示例“雷达结果=已转交 wks_example”。",
+            "雷达结果=已转交 wks_example",
+            "雷达结果=已转交 wks_bad_id",
+            "雷达结果=完成度",
+            "雷达结果=完成" + "\n说明" * 6,
+            "摘要“雷达结果=异常”" + "\n说明" * 6,
+        ]:
+            with self.subTest(text=text):
+                self.assertIsNone(w.schedule_result(scheduled_id, True, dict(self.receipt, text=text)))
+        self.assertIsNone(w.schedule_result(aid, True, self.receipt))
+        self.assertIsNone(w.schedule_result(scheduled_id, True, dict(self.receipt, type="user_message")))
 
     def test_priority_includes_hidden_children_before_alert_and_archive(self):
         child = dict(self.target, id="child", status="initializing")

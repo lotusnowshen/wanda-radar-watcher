@@ -556,21 +556,45 @@ def handoff_when(aid, remote, target_wid, when):
     return max([when, *stamps], key=epoch)
 
 
+RECEIPT = re.compile(r"雷达结果=(?:(完成|异常)|已转交 (wks_[a-z0-9]+))(?![\w-])")
+PLACEHOLDER_WIDS = {"wks_xxx", "wks_example"}
+
+
+def tail_receipt(text):
+    tail = []
+    for line in reversed(text.splitlines()):
+        if line.strip():
+            tail.append(line)
+            if len(tail) == 6:
+                break
+
+    # Standalone receipts outrank even newer quotes in a summary.
+    for line in tail:
+        clean_line = re.sub(r"^[\s>`*_~#+-]+|[\s`*_~。.！!？?，,；;：:]+$", "", line)
+        match = RECEIPT.fullmatch(clean_line)
+        if match and match[2] not in PLACEHOLDER_WIDS:
+            return match.groups()
+
+    for line in tail:
+        choices = {m.groups() for m in RECEIPT.finditer(line) if m[2] not in PLACEHOLDER_WIDS}
+        if len(choices) == 1:
+            return choices.pop()
+
+
 def schedule_result(aid, remote, last):
     if aid not in SCHEDULE_AGENTS or last["type"] != "assistant_message":
         return
-    line = next((s for s in reversed(last["text"].splitlines()) if s.strip()), "")
-    line = re.sub(r"^[\s`*_~]+|[\s`*_~。.！!？?，,；;]+$", "", line)
-    if line == "雷达结果=完成":
+    receipt = tail_receipt(last["text"])
+    if not receipt:
+        return
+    status, target_wid = receipt
+    if status == "完成":
         return "done", "本轮核验完成", ""
-    if line == "雷达结果=异常":
+    if status == "异常":
         return "block", "仍有问题未转交，请查看任务回执", ""
-    match = re.fullmatch(r"雷达结果=已转交 (wks_[a-z0-9]+)", line)
-    if match:
-        target_wid = match[1]
-        if aid in active and active[aid][0]["workspaceId"] == target_wid:
-            return "block", UNVERIFIED_HANDOFF, ""
-        return (*verify_handoff(aid, remote, target_wid), target_wid)
+    if aid in active and active[aid][0]["workspaceId"] == target_wid:
+        return "block", UNVERIFIED_HANDOFF, ""
+    return (*verify_handoff(aid, remote, target_wid), target_wid)
 
 
 def recheck_handoffs():
