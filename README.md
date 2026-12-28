@@ -1,12 +1,12 @@
 # Wanda Radar Watcher
 
-这是 [paseo-wanda-radar](https://github.com/current1990/paseo-wanda-radar) 的可选配套工具，适合需要自动汇总许多工作区进度、或让两台机器共用一份雷达的人。
+这是 [paseo-wanda-radar](https://github.com/lotusnowshen/paseo-wanda-radar) 的可选配套工具，适合需要自动汇总许多工作区进度、或让两台机器共用一份雷达的人。
 
-巡检对停稳后的工作区生成业务结论。插件用 Paseo 实时状态覆盖当前正在运行、等待授权、报错或刚回复的工作区。
+巡检把工作区结论和面板条目一起写入 `~/.wanda/state/radar-snapshot.json`。配套的[任务雷达主插件](https://github.com/lotusnowshen/paseo-wanda-radar#快速安装)把 4 档实时状态和 6 档巡检结论汇总为 10 档状态，优先显示报错、等待授权、运行中或刚回复。没有有效快照时，主插件回退到 Wanda 的 Markdown 主题。
 
 | 组件 | 做什么 |
 | --- | --- |
-| 根目录的 Python 脚本 | 每次巡检一轮。通过 macOS 的 launchd 每 60 秒触发，更新 Wanda 的 `now`、`assistant-radar` 两个记忆主题。 |
+| 根目录的 Python 脚本 | 每次巡检一轮。通过 macOS 的 launchd 每 60 秒触发，发布统一快照并更新 Wanda 的 `now`、`assistant-radar` 两个记忆主题。 |
 | [工作区状态插件](plugins/paseo-workspace-status) | 订阅本地快照并显示工作区徽章。能与实现同一协议的雷达插件协调渲染。 |
 
 ## 运行前先了解数据范围
@@ -97,7 +97,7 @@ launchctl bootout "gui/$(id -u)/com.wanda.radar-watch"
 - 可用 `WANDA_RADAR_CONFIG` 指定其他配置路径。两端身份校验字段可选，实际值只放在本机私有配置里。
 - 遇到版本分叉时，正式巡检会尝试运行已有的 `~/.local/bin/wanda-brain-sync.py`，也可以用 `brain_sync_script` 指定路径。若版本仍不一致，巡检会暂停写入，等你处理分叉。
 - `opencode_bin`、`classify_dir` 和 `model` 可覆盖程序路径、隔离分类目录和模型。默认读取脚本旁的 `classify/opencode.json`。
-- 每轮自动发现启用中的会话定时任务。可用 `schedule_agents` 补充目标。任务最终回复的末尾六个非空行内可写 `雷达结果=完成`、`雷达结果=异常` 或 `雷达结果=已转交 wks_example`。转交时换成同机目标工作区标识，巡检跳过引文、围栏和模板。即使消息未变化也会重新检查同机目标，区分活跃、归档和暂时无法核实，目标稍后出现即可自行恢复。转交成功表示来源任务已交付，目标的业务结果独立判定。
+- 每轮自动发现启用中的会话定时任务。可用 `schedule_agents` 补充目标。任务最终回复的末尾六个非空行内可写 `雷达结果=完成`、`雷达结果=异常` 或 `雷达结果=已转交 <工作区ID>`。转交时换成同机目标工作区标识，巡检跳过引文、围栏和模板。即使消息未变化也会重新检查同机目标，区分活跃、归档和暂时无法核实，目标稍后出现即可自行恢复。转交成功表示来源任务已交付，目标的业务结果独立判定。
 
 ## 按需安装补充插件
 
@@ -107,7 +107,7 @@ launchctl bootout "gui/$(id -u)/com.wanda.radar-watch"
 paseo plugin install "$PWD/plugins/paseo-workspace-status"
 ```
 
-补充插件每 3 秒读取本地快照，缺失时回退到旧版主题和兼容状态。与支持 `paseo.wanda.row.v2` 的主插件同时启用时，较新一代优先，代号时间相同由主插件显示。只有一方挂载时由它独立显示。收到首帧后，缺少工作区或成员水位的普通会话显示同步中，Wanda 主助理除外。上游插件版本可能尚未实现该协议。
+补充插件每 3 秒读取本地快照，缺失时回退到旧版主题和兼容状态。与支持 `paseo.wanda.row.v2` 的主插件同时启用时，较新一代优先，代号时间相同由主插件显示。只有一方挂载时由它独立显示。收到首帧后，缺少工作区或成员水位的普通会话显示同步中，Wanda 主助理除外。
 
 ## 验证
 
