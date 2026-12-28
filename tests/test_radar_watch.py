@@ -145,6 +145,59 @@ class TestRadar(unittest.TestCase):
             w.refresh(aid, agent, True, "**示例**")
         return w.state[aid]["cards"]
 
+    def test_excerpt_keeps_decision_cues_in_long_middle(self):
+        for cue in ("需要我现在", "要不要我", "是否需要我", "拍板", "扩容", "提 PR", "提PR"):
+            with self.subTest(cue=cue):
+                middle = f"这里有{cue}的具体说明"
+                self.assertIn(middle, w.excerpt("前" * 950 + "\n" + "长" * 200 + middle + "\n" + "后" * 950))
+
+    def test_courtesy_and_current_workspace_archive_leave_only_delivery(self):
+        delivery = "检查已完成并通过验收"
+        ending = "有其他问题随时说，需要的话可顺手归档当前会话。"
+        cards = [
+            ["D", "检查完成", "验收通过", delivery, "", -1],
+            ["A", "归档当前会话", "是否归档当前会话", "可顺手归档当前会话", "", -1],
+        ]
+        with patch.object(w, "ask", return_value=json.dumps({"cards": cards, "closed": []})) as ask:
+            output, _, dropped = w.reconcile(delivery + "。" + ending, [], [])
+        self.assertIn("无具体待定方案的空泛客套寒暄", ask.call_args.args[0])
+        self.assertTrue(dropped)
+        self.assertEqual([item[0] for item in output], ["done"])
+
+    def test_invalidated_delivery_reclassifies_concrete_question_as_hand(self):
+        delivery = "清理已完成并通过验收"
+        question = "需要我现在切 worktree 改代码提 PR 吗？"
+        text = delivery + "。已定位重复写入原因。\n" + question
+        log = {"agentId": aid, "items": [{"type": "assistant_message", "text": text}]}
+        answer = {"cards": [
+            ["D", "清理完成", "验收通过", delivery, "", -1],
+            ["A", "确认修改代码", "是否切 worktree 改代码提 PR", question, "", -1],
+        ], "closed": []}
+        cached = dict(w.fresh(agent, False), fp=w.digest("assistant_message" + text), version="",
+                      cards=[w.card("done", "清理完成", "验收通过", when)])
+        with patch.object(w, "state", {aid: cached}, create=True), \
+                patch.object(w, "active", {aid: (agent, False, "检查")}, create=True), \
+                patch.object(w, "read", return_value=log), \
+                patch.object(w, "ask", return_value=json.dumps(answer)) as ask:
+            w.refresh(aid, agent, False, "检查")
+            w.refresh(aid, agent, False, "检查")
+            ask.assert_called_once()
+            prompt = ask.call_args.args[0]
+            self.assertIn("必须同时生成分类 A", prompt)
+            self.assertIn(question, prompt)
+            self.assertNotIn("忽略假设和可选提议。", prompt)
+            self.assertEqual([c["kind"] for c in cached["cards"]], ["done", "hand"])
+            rows, _ = w.render()
+            self.assertEqual([row[0] for row in rows], ["hand"])
+            self.assertIn("提 PR", rows[0][2])
+            self.assertEqual(w.section_badges("## Handed Off\n" + rows[0][2], ""), {wid: "hand"})
+
+    def test_local_schedule_receipt(self):
+        message = {"type": "assistant_message", "text": "本轮无异常。\n雷达结果=完成"}
+        with patch.object(w, "SCHEDULE_AGENTS", {scheduled_id}):
+            self.assertEqual(w.schedule_result(scheduled_id, False, message), ("done", "本轮核验完成", ""))
+            self.assertIsNone(w.schedule_result(aid, False, message))
+
     def test_offers_only(self):
         for label, msg in [
             ("A", "回我“帮我归档”"),
