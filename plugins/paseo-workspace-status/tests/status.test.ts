@@ -3,9 +3,9 @@ import { test } from "node:test";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { pathToFileURL } from "node:url";
+
 import { isWandaProvider, liveGroup, membership, priority } from "../client/live";
-import { companionBadge } from "../client/badge";
+import { displayBadge, ownsBadge } from "../client/badge";
 import { ownership, readStatus } from "../index.server";
 import { watch } from "../shared/status";
 
@@ -27,7 +27,7 @@ function live(agents: Agent[], synced: number | undefined) {
 
 test("Wanda roots never wait for a summary and linked work stays in the background", () => {
   for (const provider of ["wanda", "wanda/demo", "WANDA/demo", "wanda-claude/demo", "Wanda-Codex/demo"]) {
-    const agent = { ...child, provider };
+    const agent = { ...root, provider };
     assert.equal(isWandaProvider(provider), true);
     assert.equal(live([agent], 0), undefined);
     assert.equal(live([{ ...agent, status: "initializing" }], 0), "running");
@@ -38,9 +38,9 @@ test("Wanda roots never wait for a summary and linked work stays in the backgrou
 
 test("sync waits only for an observed, stale main session watermark", () => {
   assert.equal(live([root], undefined), undefined);
-  assert.equal(live([root], 4000), undefined);
+  assert.equal(live([root], 4000), "syncing");
   assert.equal(live([root], 3999), "syncing");
-  assert.equal(live([{ ...root, updatedAt: new Date(0).toISOString() }, child], 0), undefined);
+  assert.equal(live([{ ...root, updatedAt: new Date(0).toISOString() }, child], 0), "syncing");
   assert.equal(live([{ ...root, backgroundWork: { count: 1, heartbeatCount: 1 } }], 5000), undefined);
   assert.equal(live([{ ...root, backgroundWork: { count: 2, heartbeatCount: 1 } }], 0), "background");
   assert.equal(live([root, { ...child, requiresAttention: true, attentionReason: "permission" }], 0), "permission");
@@ -68,49 +68,52 @@ test("ownership follows sections, paired pointers, split lists and reused pointe
     const result = watch.event.parse(await readStatus(dir));
     assert.deepEqual(Object.keys(result.managed).sort(),
       ["wks_a", "wks_b", "wks_done", "wks_far", "wks_reused", "wks_sample"]);
-    for (const key of ["wks_a", "wks_b", "wks_reused", workspaceId]) assert.equal(result.states[key], "original");
-    assert.equal(result.states.wks_done, data === "invalid" ? undefined : "done");
+    for (const key of ["wks_a", "wks_b", "wks_reused"]) assert.equal(result.states[key], "hand");
+    assert.equal(result.states[workspaceId], "wait");
+    assert.equal(result.states.wks_done, "done");
     assert.equal(result.states.wks_far, data === "invalid" ? undefined : "wait");
   }
   await writeFile(join(dir, "state/workspace-synced.json"), '{"wks_done":1000}');
   assert.deepEqual((await readStatus(dir)).synced, { wks_done: 1000 });
 });
 
-test("sync and fallback labels fill only vacant rows", () => {
-  for (const [status, label] of [
-    ["done", "已完成"], ["wait", "等待外部结果"], ["none", "暂无明确任务"], [undefined, "状态待同步"],
-  ] as const) {
-    assert.equal(companionBadge(status, undefined, false)?.[0], label);
-    assert.equal(companionBadge(status, "syncing", false)?.[0], "刚回复 · 同步摘要中");
+test("both polling orders and either missing plugin retain exactly one owner", () => {
+  for (const first of [-1,0,123,124]) for (const second of [-1,0,123,124]) {
+    assert.equal(+ownsBadge("radar",first,second) + +ownsBadge("status",second,first),1);
+    assert.ok(ownsBadge("radar", first));
+    assert.ok(ownsBadge("status", second));
   }
 });
 
-const sections = ["running", "handed", "done", "radar", undefined] as const;
-const phases = [...priority, undefined] as const;
-test("one badge per section and phase without cross-plugin globals", () => {
-  for (const section of sections) for (const phase of phases) {
-    const active = section === "running" || section === "handed";
-    const owns = active || (!!section && !!phase && phase !== "syncing");
-    const state = active ? "original" : "done";
-    const extra = companionBadge(state, phase, !!section);
-    assert.equal(Number(owns) + Number(!!extra), 1, String([section, phase]));
-  }
+test("live labels override every conclusion, finished never flags", () => {
+  assert.equal(live([{...root,requiresAttention:true,attentionReason:"finished"}],5000),undefined);
+  for (const [phase,label,tone] of [
+    ["error","运行报错","danger"],["permission","等待授权","danger"],
+    ["running","运行中","success"],["background","运行中 · 后台子任务","success"],
+    ["syncing","刚回复 · 同步摘要中","muted"],
+  ] as const) assert.deepEqual(displayBadge(phase,undefined,"done"),{label,tone});
+  for (const [kind,tone] of Object.entries({hand:"danger",block:"warning",wait:"info",done:"success",ready:"muted",none:"muted"}))
+    assert.equal(displayBadge(undefined,undefined,kind).tone,tone);
 });
 
-const source = process.env.RADAR_SOURCE;
-if (source) test("real radar model and ownership match across all sections and phases", async () => {
-  const load = (file: string) => import(pathToFileURL(join(source, file)).href);
-  const { workspaceBadge } = await load("client/model.ts");
-  const { items } = await load("server/wanda.ts");
-  for (const [text, topic] of [[now, "now"], [far, "assistant-radar"]]) {
-    assert.deepEqual(ownership(text, topic !== "now").map(r => r.id),
-      items(text, topic, 0).map((r: { workspaceId?: string }) => r.workspaceId));
-  }
-  for (const section of sections) for (const phase of phases) {
-    const rows = section ? [{ section, workspaceId, summary: "示例" }] : [];
-    const main = rows.length && workspaceBadge(rows, phase === "syncing" ? undefined : phase);
-    const active = section === "running" || section === "handed";
-    const extra = companionBadge(active ? "original" : "done", phase, !!section);
-    assert.equal(Number(!!main) + Number(!!extra), 1);
-  }
+test("one generation supplies both badge and per-agent times even without Markdown",async t=>{
+  const dir=await mkdtemp(join(tmpdir(),"radar-"));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  await mkdir(join(dir,"state"));
+  const row={workspaceId,serverId:"remote",hostLabel:"对端",agentId:"main",kind:"hand",name:"任务",
+    syncedMs:9000,agentSynced:{main:5000,child:4000},pending:false,lastMessageMs:3000,
+    label:"待拍板 · 计划是否执行",tone:"danger"};
+  await writeFile(join(dir,"state/radar-snapshot.json"),JSON.stringify({generation:"sample",publishedAtMs:9000,workspaces:{[workspaceId]:row},items:[]}));
+  const data=watch.event.parse(await readStatus(dir));
+  assert.equal(data.synced[workspaceId],9000);
+  assert.equal(displayBadge(undefined,data.workspaces?.[workspaceId]).label,row.label);
+  assert.equal(liveGroup([],9000,row.agentSynced)(child),"syncing");
+});
+
+test("an unseen workspace syncs only after the first frame, including new children", () => {
+  assert.equal(liveGroup([], undefined, undefined, false)(root), "quiet");
+  assert.equal(liveGroup([], undefined, undefined, true)(root), "syncing");
+  assert.equal(liveGroup([], undefined, undefined, true)({ ...root, provider: "wanda" }), "quiet");
+  assert.equal(liveGroup([], Number.MAX_SAFE_INTEGER, { main: Number.MAX_SAFE_INTEGER }, true)(child), "syncing");
+  assert.equal(liveGroup([], undefined, undefined, true)({ ...root, status: "running" }), "running");
 });

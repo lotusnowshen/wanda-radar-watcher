@@ -2,8 +2,9 @@ import type { PluginClientContext, PluginWorkspaceRowBadgeItemProps } from "@get
 import { WorkspaceRowBadge } from "@getpaseo/plugin/client/ui";
 import { useSyncExternalStore } from "react";
 import { watch, type Snapshot } from "./shared/status";
-import { useLive } from "./client/live";
-import { companionBadge } from "./client/badge";
+import { useLive, usePeerStamp } from "./client/live";
+
+import { displayBadge, ownsBadge } from "./client/badge";
 
 export default function contribute(client: PluginClientContext) {
   let data: Snapshot | undefined, closed = false, retry: ReturnType<typeof setTimeout> | undefined;
@@ -28,11 +29,12 @@ export default function contribute(client: PluginClientContext) {
     id: "status", title: "工作区状态补充", icon: "Activity",
     Component: ({ workspaceId, host }: PluginWorkspaceRowBadgeItemProps) => {
       const snapshot = useSyncExternalStore(listen, () => data);
-      const live = useLive(host.id, workspaceId, snapshot?.synced[workspaceId]);
-      const badge = companionBadge(snapshot?.states[workspaceId], live, !!snapshot?.managed[workspaceId]);
-      if (!badge) return null;
-      const [label, tone] = badge;
-      return <WorkspaceRowBadge label={label} tone={tone} />;
+      const row = snapshot?.workspaces?.[workspaceId];
+      const stamp = snapshot ? snapshot.publishedAtMs ?? 0 : -1;
+      const live = useLive(host.id, workspaceId, row?.syncedMs ?? snapshot?.synced[workspaceId], row?.agentSynced, !!snapshot);
+      const peer = usePeerStamp("status", host.id, workspaceId, stamp);
+      if (!ownsBadge("status", stamp, peer)) return null;
+      return <WorkspaceRowBadge {...displayBadge(live, row, snapshot?.states[workspaceId])} />;
     },
   });
   return () => { closed = true; clearTimeout(retry); stream(); remove(); };

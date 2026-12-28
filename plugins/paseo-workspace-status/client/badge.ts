@@ -1,16 +1,22 @@
 import type { Live } from "./live";
-import type { States } from "../shared/status";
+import type { Conclusion } from "../shared/unified";
 
 const labels = {
-  error: ["会话异常", "warning"], permission: ["等待授权", "danger"],
-  running: ["进行中", "success"], background: ["进行中 · 后台子任务", "success"],
+  error: ["运行报错", "danger"], permission: ["等待授权", "danger"],
+  running: ["运行中", "success"], background: ["运行中 · 后台子任务", "success"],
   syncing: ["刚回复 · 同步摘要中", "muted"], done: ["已完成", "success"],
-  wait: ["等待外部结果", "info"], none: ["暂无明确任务", "muted"],
-  hand: ["待处理", "danger"], block: ["会话异常", "warning"], run: ["进行中", "success"],
-  offline: ["状态待同步", "muted"],
+  ready: ["定时就绪 · 待下次触发", "muted"], wait: ["等回执", "info"],
+  hand: ["待拍板", "danger"], block: ["有异常", "warning"], none: ["暂无待办", "muted"],
 } as const;
 
-export function companionBadge(status: States[string] | undefined, live: Live | undefined, managed: boolean) {
-  if (status === "original" || (managed && live && live !== "syncing")) return null;
-  return labels[live ?? status ?? "offline"];
+export function displayBadge(live?: Live, row?: Conclusion, fallback?: string) {
+  if (!live && row) return { label: row.label, tone: row.tone };
+  const key = live ?? (fallback && Object.hasOwn(labels, fallback) ? fallback as keyof typeof labels : "none");
+  const [label, tone] = labels[key];
+  return { label, tone };
+}
+
+// A missing peer never suppresses the only renderer. On equal generations radar wins.
+export function ownsBadge(self: "status" | "radar", stamp: number, peer?: number) {
+  return peer === undefined || stamp > peer || (stamp === peer && self === "radar");
 }
